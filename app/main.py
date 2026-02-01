@@ -7,6 +7,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from app import config
 from app.models.transaction import TransactionSchema
 from app.simulator.chaos_simulator import ChaosSimulator
 from app.agents.watchdog import WatchdogAgent
@@ -111,7 +112,13 @@ async def health_check():
 
 @app.on_event("startup")
 async def startup_event():
-    asyncio.create_task(simulation_loop())
+    config.log_config()
+    
+    if config.CHAOS_ENABLED:
+        print("CHAOS SIMULATOR: Starting background simulation loop...")
+        asyncio.create_task(simulation_loop())
+    else:
+        print("CHAOS SIMULATOR: Disabled (CHAOS_ENABLED=false)")
 
 @app.get("/")
 def read_root():

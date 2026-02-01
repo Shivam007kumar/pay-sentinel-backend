@@ -3,10 +3,21 @@ import json
 from typing import Dict, Any, List
 from dotenv import load_dotenv
 
-from langchain_openai import ChatOpenAI
-from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import JsonOutputParser
+from app import config
+
+# Only import LangChain if not in demo mode
+if not config.DEMO_MODE:
+    try:
+        from langchain_openai import ChatOpenAI
+        from langchain_core.messages import SystemMessage, HumanMessage
+        from langchain_core.prompts import ChatPromptTemplate
+        from langchain_core.output_parsers import JsonOutputParser
+        LANGCHAIN_AVAILABLE = True
+    except ImportError:
+        LANGCHAIN_AVAILABLE = False
+else:
+    LANGCHAIN_AVAILABLE = False
+
 from pydantic import BaseModel, Field
 
 from app.tools.definitions import AVAILABLE_TOOLS
@@ -21,16 +32,32 @@ class AnalystInvestigation(BaseModel):
 
 class AnalystAgent:
     def __init__(self):
-        self.api_key = os.getenv("OPENAI_API_KEY")
         self.tools = AVAILABLE_TOOLS
-        if self.api_key and self.api_key.startswith("sk-"):
-            self.llm = ChatOpenAI(model="gpt-4o", temperature=0)
+        self.llm = None
+        
+        if config.DEMO_MODE:
+            print("ANALYST: Running in DEMO MODE (no API calls)")
+            return
+            
+        if not LANGCHAIN_AVAILABLE:
+            print("WARNING: LangChain not available, using mock mode")
+            return
+            
+        if config.OPENAI_API_KEY and config.OPENAI_API_KEY.startswith("sk-"):
+            from langchain_openai import ChatOpenAI
+            from langchain_core.prompts import ChatPromptTemplate
+            from langchain_core.output_parsers import JsonOutputParser
+            
+            self.llm = ChatOpenAI(model=config.OPENAI_MODEL, temperature=0)
             self._setup_chain()
+            print(f"ANALYST: Initialized with model {config.OPENAI_MODEL}")
         else:
-            self.llm = None
             print("WARNING: AnalystAgent running in MOCK mode (No OpenAI Key)")
 
     def _setup_chain(self):
+        from langchain_core.prompts import ChatPromptTemplate
+        from langchain_core.output_parsers import JsonOutputParser
+        
         system_prompt = """You are an expert Payment Support Analyst. 
         Your job is to diagnose payment anomalies based on the provided alert and tool outputs.
         
@@ -59,7 +86,6 @@ class AnalystAgent:
         print(f"ANALYST: Investigating {alert} on {issuer}...")
         
         # 1. Gather Context (Hardcoded tool usage for now to save latency/complexity)
-        # In a real agent loop, the LLM would decide which tools to call.
         context = {}
         
         # Check external status for the issuer
@@ -72,9 +98,21 @@ class AnalystAgent:
         db_result = db_tool.execute(f"SELECT * FROM errors WHERE issuer='{issuer}' AND time > NOW() - INTERVAL '5 min'")
         context["recent_errors"] = db_result.data
         
-        # 2. Diagnose
+        # 2. Check if we should use LLM
+        if config.DEMO_MODE:
+            print("ANALYST: Demo mode - returning mock diagnosis")
+            return self._mock_diagnosis(alert, issuer, context)
+        
+        # 3. Check rate limit
+        if not config.rate_limiter.can_call():
+            print(f"ANALYST: Rate limit reached ({config.RATE_LIMIT_CALLS}/min), using mock")
+            return self._mock_diagnosis(alert, issuer, context)
+        
+        # 4. Make LLM call if available
         if self.llm:
             try:
+                from langchain_core.output_parsers import JsonOutputParser
+                config.rate_limiter.record_call()
                 result = self.chain.invoke({
                     "alert": alert,
                     "context": str(context),
